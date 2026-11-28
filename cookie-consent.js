@@ -41,8 +41,32 @@
     window.gtag("js", new Date());
     window.gtag("config", ADS);
     window.gtag("config", GA, { allow_google_signals: !!(prefs && prefs.ads) });
-    if (prefs && prefs.ads && window.location.pathname.endsWith("/thank-you.html")) {
-      window.gtag("event", "conversion", { send_to: CONVERSION });
+    // Confirmed FormSubmit redirects land here; a submission marker prevents
+    // counting someone who simply visits or refreshes the thank-you page.
+    if (window.location.pathname.endsWith("/thank-you.html")) {
+      try {
+        const key = "jb_form_lead_v1";
+        const lead = JSON.parse(sessionStorage.getItem(key) || "null");
+        if (lead && typeof lead.submittedAt === "number" &&
+            Date.now() - lead.submittedAt >= 0 &&
+            Date.now() - lead.submittedAt < 30 * 60 * 1000) {
+          if (prefs && prefs.ads && !lead.adsTracked) {
+            window.gtag("event", "conversion", { send_to: CONVERSION });
+            lead.adsTracked = true;
+          }
+          if (prefs && prefs.analytics && !lead.analyticsTracked) {
+            window.gtag("event", "generate_lead", { method: "roofing_quote_form" });
+            lead.analyticsTracked = true;
+          }
+          if (lead.adsTracked && lead.analyticsTracked) {
+            sessionStorage.removeItem(key);
+          } else {
+            sessionStorage.setItem(key, JSON.stringify(lead));
+          }
+        } else {
+          sessionStorage.removeItem(key);
+        }
+      } catch (_) { /* Storage unavailable: do not assume a conversion. */ }
     }
     const tag = document.createElement("script");
     tag.async = true;
@@ -149,6 +173,34 @@
     });
     banner.hidden = !!prefs;
   }
+
+  // Save a short-lived, non-personal submission marker before FormSubmit
+  // processes the form. Only its successful redirect can count a lead.
+  document.addEventListener("submit", function (event) {
+    if (!event.target || event.target.id !== "jb-quote-form") return;
+    try {
+      sessionStorage.setItem("jb_form_lead_v1", JSON.stringify({
+        submittedAt: Date.now(), adsTracked: false, analyticsTracked: false
+      }));
+    } catch (_) { /* Private browsing can restrict session storage. */ }
+  }, true);
+
+  // Measure contact-button taps in GA4, not as completed Google Ads calls.
+  // A real call conversion requires separate Google Ads call tracking.
+  document.addEventListener("click", function (event) {
+    const element = event.target && event.target.closest ?
+      event.target.closest("a[href]") : null;
+    if (!element || !prefs || !prefs.analytics) return;
+    const href = element.getAttribute("href") || "";
+    let eventName = "";
+    if (/^tel:/i.test(href)) eventName = "phone_click";
+    else if (/^https:\/\/(wa\.me|api\.whatsapp\.com)\//i.test(href)) {
+      eventName = "whatsapp_click";
+    }
+    if (eventName && typeof window.gtag === "function") {
+      window.gtag("event", eventName, { contact_method: eventName === "phone_click" ? "phone" : "whatsapp" });
+    }
+  }, true);
 
   loadGoogle();
   if (document.readyState === "loading") {
